@@ -2,6 +2,7 @@ name: MapLockPlus
 version: ${project.version}
 main: org.FreeZeeZon.maplockplus.MapLockPlus
 api-version: '1.21'
+folia-supported: true
 authors: [ FreeZeeZon ]
 description: Plugin for locking maps from being copied
 

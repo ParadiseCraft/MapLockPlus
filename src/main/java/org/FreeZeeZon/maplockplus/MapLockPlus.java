@@ -31,25 +31,12 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
     private static final NamespacedKey OWNER_KEY = new NamespacedKey("maplock", "owner");
     private static final NamespacedKey ANONYMOUS_KEY = new NamespacedKey("maplock", "anonymous");
 
-    // Adventure Components
-    private Component msgPlayersOnly;
-    private Component msgMustHoldMap;
-    private Component msgNotOwner;
-    private Component msgUnlocked;
-    private Component msgLocked;
-    private Component msgAnonLocked;
-    private Component msgOnlyYouUnlock;
-    private Component msgAlreadyLocked;
-    private Component msgNotLocked;
-    private Component msgCannotCopy;
-    private Component msgConfigReloaded;
-    private Component msgNoPermission;
-
-    // Lore settings
-    private List<Component> lockedMapLore;
-    private List<Component> anonymousMapLore;
-    private boolean showOwnerInLore;
-    private String ownerFormatRaw;
+    /*
+     * Commands and inventory events can run concurrently in different Folia
+     * regions. Publishing all config-derived values as one immutable snapshot
+     * prevents readers from observing a partially reloaded configuration.
+     */
+    private volatile RuntimeSettings settings;
 
     @Override
     public void onEnable() {
@@ -70,36 +57,38 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         getLogger().info("MapLockPlus disabled!");
     }
 
-    private void loadMessages() {
+    private synchronized void loadMessages() {
         reloadConfig();
 
         // Use Legacy serializer to support '&' from config
         LegacyComponentSerializer serializer = LegacyComponentSerializer.legacyAmpersand();
 
-        msgPlayersOnly = serializer.deserialize(getConfig().getString("messages.players-only", "&cThis command can only be used by players!"));
-        msgMustHoldMap = serializer.deserialize(getConfig().getString("messages.must-hold-map", "&cYou must hold a filled map!"));
-        msgNotOwner = serializer.deserialize(getConfig().getString("messages.not-owner", "&cYou are not the owner of this map! Only the owner can unlock it."));
-        msgUnlocked = serializer.deserialize(getConfig().getString("messages.unlocked", "&aMap unlocked! It can now be copied."));
-        msgLocked = serializer.deserialize(getConfig().getString("messages.locked", "&aMap locked! It can no longer be copied."));
-        msgOnlyYouUnlock = serializer.deserialize(getConfig().getString("messages.only-you-unlock", "&7Only you can unlock this map."));
-        msgAnonLocked = serializer.deserialize(getConfig().getString("messages.anon-locked", "&aMap anonymously locked! It can no longer be copied."));
-        msgAlreadyLocked = serializer.deserialize(getConfig().getString("messages.already-locked", "&cThis map is already locked! Use /maplock unlock"));
-        msgNotLocked = serializer.deserialize(getConfig().getString("messages.not-locked", "&cThis map is not locked."));
-
-        msgCannotCopy = serializer.deserialize(getConfig().getString("messages.cannot-copy", "&cYou cannot copy a locked map!"));
-        msgConfigReloaded = serializer.deserialize(getConfig().getString("messages.config-reloaded", "&aConfig successfully reloaded!"));
-        msgNoPermission = serializer.deserialize(getConfig().getString("messages.no-permission", "&cYou don't have permission!"));
-
-        showOwnerInLore = getConfig().getBoolean("lore.show-owner", true);
-        ownerFormatRaw = getConfig().getString("lore.owner-format", "&7Owner: &f%owner%");
-
-        lockedMapLore = new ArrayList<>();
+        List<Component> lockedMapLore = new ArrayList<>();
         getConfig().getStringList("lore.locked-map").forEach(line ->
                 lockedMapLore.add(serializer.deserialize(line).decoration(TextDecoration.ITALIC, false)));
 
-        anonymousMapLore = new ArrayList<>();
+        List<Component> anonymousMapLore = new ArrayList<>();
         getConfig().getStringList("lore.anonymous-map").forEach(line ->
                 anonymousMapLore.add(serializer.deserialize(line).decoration(TextDecoration.ITALIC, false)));
+
+        settings = new RuntimeSettings(
+                serializer.deserialize(getConfig().getString("messages.players-only", "&cThis command can only be used by players!")),
+                serializer.deserialize(getConfig().getString("messages.must-hold-map", "&cYou must hold a filled map!")),
+                serializer.deserialize(getConfig().getString("messages.not-owner", "&cYou are not the owner of this map! Only the owner can unlock it.")),
+                serializer.deserialize(getConfig().getString("messages.unlocked", "&aMap unlocked! It can now be copied.")),
+                serializer.deserialize(getConfig().getString("messages.locked", "&aMap locked! It can no longer be copied.")),
+                serializer.deserialize(getConfig().getString("messages.anon-locked", "&aMap anonymously locked! It can no longer be copied.")),
+                serializer.deserialize(getConfig().getString("messages.only-you-unlock", "&7Only you can unlock this map.")),
+                serializer.deserialize(getConfig().getString("messages.already-locked", "&cThis map is already locked! Use /maplock unlock")),
+                serializer.deserialize(getConfig().getString("messages.not-locked", "&cThis map is not locked.")),
+                serializer.deserialize(getConfig().getString("messages.cannot-copy", "&cYou cannot copy a locked map!")),
+                serializer.deserialize(getConfig().getString("messages.config-reloaded", "&aConfig successfully reloaded!")),
+                serializer.deserialize(getConfig().getString("messages.no-permission", "&cYou don't have permission!")),
+                List.copyOf(lockedMapLore),
+                List.copyOf(anonymousMapLore),
+                getConfig().getBoolean("lore.show-owner", true),
+                getConfig().getString("lore.owner-format", "&7Owner: &f%owner%")
+        );
     }
 
     // ============ TAB COMPLETER ============
@@ -129,24 +118,26 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command cmd, @NotNull String label, @NotNull String @NonNull [] args) {
+        RuntimeSettings currentSettings = settings;
+
         // --- RELOAD ---
         if (args.length > 0 && args[0].equalsIgnoreCase("reload")) {
             if (!sender.hasPermission("maplock.reload")) {
-                sender.sendMessage(msgNoPermission);
+                sender.sendMessage(currentSettings.msgNoPermission());
                 return true;
             }
             loadMessages();
-            sender.sendMessage(msgConfigReloaded);
+            sender.sendMessage(settings.msgConfigReloaded());
             return true;
         }
 
         if (!(sender instanceof Player player)) {
-            sender.sendMessage(msgPlayersOnly);
+            sender.sendMessage(currentSettings.msgPlayersOnly());
             return true;
         }
 
         if (!player.hasPermission("maplock.use")) {
-            player.sendMessage(msgNoPermission);
+            player.sendMessage(currentSettings.msgNoPermission());
             return true;
         }
 
@@ -165,7 +156,7 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
             itemToCheck = player.getInventory().getItemInOffHand();
 
             if (itemToCheck.getType() != Material.FILLED_MAP) {
-                player.sendMessage(msgMustHoldMap);
+                player.sendMessage(currentSettings.msgMustHoldMap());
                 return true;
             }
         }
@@ -180,14 +171,14 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         // --- UNLOCK LOGIC ---
         if (action.equals("unlock")) {
             if (!isLocked) {
-                player.sendMessage(msgNotLocked);
+                player.sendMessage(currentSettings.msgNotLocked());
                 return true;
             }
 
             String ownerUUID = container.get(OWNER_KEY, PersistentDataType.STRING);
 
             if (ownerUUID != null && !ownerUUID.equals(playerUUID) && !player.hasPermission("maplock.admin")) {
-                player.sendMessage(msgNotOwner);
+                player.sendMessage(currentSettings.msgNotOwner());
                 return true;
             }
 
@@ -200,13 +191,13 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
             meta.lore(null);
 
             itemToCheck.setItemMeta(meta); // Update item
-            player.sendMessage(msgUnlocked);
+            player.sendMessage(currentSettings.msgUnlocked());
             return true;
         }
 
         // --- LOCK LOGIC (Normal / Anon) ---
         if (isLocked) {
-            player.sendMessage(msgAlreadyLocked);
+            player.sendMessage(currentSettings.msgAlreadyLocked());
             return true;
         }
 
@@ -219,11 +210,11 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
 
         if (isAnon) {
             container.set(ANONYMOUS_KEY, PersistentDataType.BYTE, (byte) 1);
-            lore.addAll(anonymousMapLore);
+            lore.addAll(currentSettings.anonymousMapLore());
         } else {
-            lore.addAll(lockedMapLore);
-            if (showOwnerInLore) {
-                String ownerLine = ownerFormatRaw.replace("%owner%", player.getName());
+            lore.addAll(currentSettings.lockedMapLore());
+            if (currentSettings.showOwnerInLore()) {
+                String ownerLine = currentSettings.ownerFormatRaw().replace("%owner%", player.getName());
                 lore.add(LegacyComponentSerializer.legacyAmpersand().deserialize(ownerLine).decoration(TextDecoration.ITALIC, false));
             }
         }
@@ -231,9 +222,9 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         meta.lore(lore);
         itemToCheck.setItemMeta(meta);
 
-        player.sendMessage(isAnon ? msgAnonLocked : msgLocked);
+        player.sendMessage(isAnon ? currentSettings.msgAnonLocked() : currentSettings.msgLocked());
         if (!isAnon) {
-            player.sendMessage(msgOnlyYouUnlock);
+            player.sendMessage(currentSettings.msgOnlyYouUnlock());
         }
         return true;
 
@@ -311,7 +302,27 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
 
     private void sendBlockMessage(CommandSender sender) {
         if (sender instanceof Player player) {
-            player.sendMessage(msgCannotCopy);
+            player.sendMessage(settings.msgCannotCopy());
         }
+    }
+
+    private record RuntimeSettings(
+            Component msgPlayersOnly,
+            Component msgMustHoldMap,
+            Component msgNotOwner,
+            Component msgUnlocked,
+            Component msgLocked,
+            Component msgAnonLocked,
+            Component msgOnlyYouUnlock,
+            Component msgAlreadyLocked,
+            Component msgNotLocked,
+            Component msgCannotCopy,
+            Component msgConfigReloaded,
+            Component msgNoPermission,
+            List<Component> lockedMapLore,
+            List<Component> anonymousMapLore,
+            boolean showOwnerInLore,
+            String ownerFormatRaw
+    ) {
     }
 }

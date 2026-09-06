@@ -3,6 +3,7 @@
 - **Lock Maps** - Prevent your maps from being copied
 - **Owner-Only Unlock** - Only the map owner can unlock it
 - **Anonymous Mode** - Lock maps without revealing your name
+- **Folia Support** - Safe to use on region-threaded Folia servers
 ---
 
 ## Commands
