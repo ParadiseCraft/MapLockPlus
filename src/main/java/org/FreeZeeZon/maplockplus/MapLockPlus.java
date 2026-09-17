@@ -191,7 +191,7 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
             container.remove(LOCKED_MAP_KEY);
             container.remove(OWNER_KEY);
             container.remove(ANONYMOUS_KEY);
-            restoreOriginalLore(meta, container);
+            restoreOriginalLore(meta, container, currentSettings);
             updateMapItem(player, itemToCheck, meta, originalView);
             player.sendMessage(currentSettings.msgUnlocked());
             return true;
@@ -235,7 +235,7 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
 
     }
 
-    private void restoreOriginalLore(ItemMeta meta, PersistentDataContainer container) {
+    private void restoreOriginalLore(ItemMeta meta, PersistentDataContainer container, RuntimeSettings currentSettings) {
         List<Component> current = new ArrayList<>(Optional.ofNullable(meta.lore()).orElseGet(List::of));
         Integer start = container.get(LORE_START_KEY, PersistentDataType.INTEGER);
         Integer count = container.get(LORE_COUNT_KEY, PersistentDataType.INTEGER);
@@ -245,7 +245,8 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         } else {
             // Locks made by older MapLockPlus builds have no range metadata. Remove only known
             // lock lines; never clear unrelated lore owned by another plugin.
-            current.removeIf(line -> lockedMapLore.contains(line) || anonymousMapLore.contains(line));
+            current.removeIf(line -> currentSettings.lockedMapLore().contains(line)
+                    || currentSettings.anonymousMapLore().contains(line));
         }
         container.remove(LORE_START_KEY);
         container.remove(LORE_COUNT_KEY);
