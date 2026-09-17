@@ -16,6 +16,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.*;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.MapMeta;
+import org.bukkit.map.MapView;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -30,6 +32,8 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
     private static final NamespacedKey LOCKED_MAP_KEY = new NamespacedKey("maplock", "locked");
     private static final NamespacedKey OWNER_KEY = new NamespacedKey("maplock", "owner");
     private static final NamespacedKey ANONYMOUS_KEY = new NamespacedKey("maplock", "anonymous");
+    private static final NamespacedKey LORE_START_KEY = new NamespacedKey("maplock", "lore_start");
+    private static final NamespacedKey LORE_COUNT_KEY = new NamespacedKey("maplock", "lore_count");
 
     /*
      * Commands and inventory events can run concurrently in different Folia
@@ -163,6 +167,7 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
 
         ItemMeta meta = itemToCheck.getItemMeta();
         if (meta == null) return true;
+        MapView originalView = meta instanceof MapMeta mapMeta && mapMeta.hasMapView() ? mapMeta.getMapView() : null;
 
         PersistentDataContainer container = meta.getPersistentDataContainer();
         String playerUUID = player.getUniqueId().toString();
@@ -186,11 +191,8 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
             container.remove(LOCKED_MAP_KEY);
             container.remove(OWNER_KEY);
             container.remove(ANONYMOUS_KEY);
-
-            // Clear Lore
-            meta.lore(null);
-
-            itemToCheck.setItemMeta(meta); // Update item
+            restoreOriginalLore(meta, container);
+            updateMapItem(player, itemToCheck, meta, originalView);
             player.sendMessage(currentSettings.msgUnlocked());
             return true;
         }
@@ -206,7 +208,8 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         container.set(LOCKED_MAP_KEY, PersistentDataType.BYTE, (byte) 1);
         container.set(OWNER_KEY, PersistentDataType.STRING, playerUUID);
 
-        List<Component> lore = new ArrayList<>();
+        List<Component> lore = new ArrayList<>(Optional.ofNullable(meta.lore()).orElseGet(List::of));
+        int loreStart = lore.size();
 
         if (isAnon) {
             container.set(ANONYMOUS_KEY, PersistentDataType.BYTE, (byte) 1);
@@ -219,8 +222,10 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
             }
         }
 
+        container.set(LORE_START_KEY, PersistentDataType.INTEGER, loreStart);
+        container.set(LORE_COUNT_KEY, PersistentDataType.INTEGER, lore.size() - loreStart);
         meta.lore(lore);
-        itemToCheck.setItemMeta(meta);
+        updateMapItem(player, itemToCheck, meta, originalView);
 
         player.sendMessage(isAnon ? currentSettings.msgAnonLocked() : currentSettings.msgLocked());
         if (!isAnon) {
@@ -228,6 +233,31 @@ public class MapLockPlus extends JavaPlugin implements Listener, TabCompleter {
         }
         return true;
 
+    }
+
+    private void restoreOriginalLore(ItemMeta meta, PersistentDataContainer container) {
+        List<Component> current = new ArrayList<>(Optional.ofNullable(meta.lore()).orElseGet(List::of));
+        Integer start = container.get(LORE_START_KEY, PersistentDataType.INTEGER);
+        Integer count = container.get(LORE_COUNT_KEY, PersistentDataType.INTEGER);
+        if (start != null && count != null && start >= 0 && count >= 0 && start <= current.size()) {
+            int end = Math.min(current.size(), start + count);
+            current.subList(start, end).clear();
+        } else {
+            // Locks made by older MapLockPlus builds have no range metadata. Remove only known
+            // lock lines; never clear unrelated lore owned by another plugin.
+            current.removeIf(line -> lockedMapLore.contains(line) || anonymousMapLore.contains(line));
+        }
+        container.remove(LORE_START_KEY);
+        container.remove(LORE_COUNT_KEY);
+        meta.lore(current.isEmpty() ? null : current);
+    }
+
+    private void updateMapItem(Player player, ItemStack item, ItemMeta meta, @Nullable MapView originalView) {
+        if (originalView != null && meta instanceof MapMeta mapMeta) mapMeta.setMapView(originalView);
+        item.setItemMeta(meta);
+        // Updating item components can invalidate the client's cached map texture. Re-send the
+        // unchanged view so custom renderers (including ParadisePaints) stay visible immediately.
+        if (originalView != null) player.sendMap(originalView);
     }
 
     // ============ EVENT HANDLERS ============
